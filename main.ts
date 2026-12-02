@@ -41,6 +41,8 @@ interface Track {
   n: number;
   on: boolean;
   peak: number;
+  /** Set by a stop-out: the trend may not turn on again until EMA(FAST) has dipped under EMA(SLOW). */
+  blocked: boolean;
 }
 
 const tracks = new Map<string, Track>();
@@ -50,7 +52,7 @@ let floorFlip = false;
 function update(symbol: string, close: number): Track {
   let t = tracks.get(symbol);
   if (t === undefined) {
-    t = { fast: close, slow: close, n: 1, on: false, peak: 0 };
+    t = { fast: close, slow: close, n: 1, on: false, peak: 0, blocked: false };
     tracks.set(symbol, t);
     return t;
   }
@@ -58,8 +60,9 @@ function update(symbol: string, close: number): Track {
   t.slow += (2 / (SLOW + 1)) * (close - t.slow);
   t.n++;
   const gap = t.fast / t.slow - 1;
+  if (gap < 0) t.blocked = false;
   if (t.n >= WARM) {
-    if (!t.on && gap > ENTER) t.on = true;
+    if (!t.on && !t.blocked && gap > ENTER) t.on = true;
     else if (t.on && gap < -EXIT) t.on = false;
   }
   return t;
@@ -99,7 +102,12 @@ await runBars({
         if (!t.on || c < t.peak * (1 - STOP)) {
           sells.push({ side: 'sell', symbol, qty: held.qty, max_slippage_bps: SELL_SLIP_BPS });
           t.peak = 0;
-          if (t.on) t.on = false; // stopped out: wait for the trend to re-arm from below
+          if (t.on) {
+            // Stopped out inside a live trend: without the block, update() would switch it back on
+            // at the next bar and buy straight back into the drop. Wait for a dip under the slow EMA.
+            t.on = false;
+            t.blocked = true;
+          }
           continue;
         }
       }
